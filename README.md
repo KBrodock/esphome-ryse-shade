@@ -81,6 +81,9 @@ The BLE protocol details (service UUIDs and command format) were learned from
 [ibielopolskyi/ryse_mqtt](https://github.com/ibielopolskyi/ryse_mqtt). Thank you!
 This component is a separate implementation written for ESPHome.
 
+This project was built with help from AI (Bearly). I directed the work, tested it on
+real hardware and reviewed the code, but please review it yourself before relying on it.
+
 RYSE and SmartShade are trademarks of their owner. This project is not affiliated with or
 endorsed by RYSE.
 
