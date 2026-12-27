@@ -20,6 +20,12 @@ esp32:
   board: esp32dev          # change to match your board (e.g. esp32-s3-devkitc-1, esp32-c3-devkitm-1)
   framework:
     type: esp-idf
+    # Optional IRAM savings. ESPHome's boot log says which ones your chip supports
+    # ("Set ... under esp32 > framework > advanced"). Bluetooth + Wi-Fi is tight on IRAM.
+    # advanced:
+    #   minimum_chip_revision: "3.1"   # only if your log reports rev 3.x; the build won't run on older chips
+    #   sram1_as_iram: true            # only if your log says the bootloader supports it
+    #   flash_chip: generic
 
 external_components:
   - source: github://KBrodock/esphome-ryse-shade
@@ -35,13 +41,14 @@ api:
 
 ota:
   - platform: esphome
-    password: !secret ryse_kitchen_ota_password
+    encryption:              # empty = reuse the api: encryption key (recommended over a password)
 
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
   ap:
     ssid: "${friendly_name} Fallback"
+    password: !secret ryse_kitchen_ap_password   # the fallback portal can flash firmware, so protect it
 
 captive_portal:
 

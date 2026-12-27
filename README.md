@@ -30,7 +30,8 @@ Other ESP32 boards with Bluetooth should work. Reports from other setups are wel
 1. Copy [`example.yaml`](example.yaml) into the ESPHome Device Builder as a new device.
 2. Set `shade_mac` to your shade's Bluetooth MAC address.
 3. Make sure your `secrets.yaml` has `wifi_ssid`, `wifi_password`, `ryse_kitchen_api_key`
-   and `ryse_kitchen_ota_password` (or rename them in the YAML).
+   and `ryse_kitchen_ap_password` (or rename them in the YAML). OTA updates are encrypted
+   with the API key, so no separate OTA password is needed.
 4. Install to the ESP32.
 
 The component is loaded straight from this repository:
