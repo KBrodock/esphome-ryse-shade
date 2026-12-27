@@ -75,6 +75,22 @@ cover:
     retry_delay: 10s         # wait between attempts (press PAIR on the shade for the first bond)
     closed_threshold: 5%     # less than 5% open shows as Closed in Home Assistant
     # invert_position: true  # only if open/close come out backwards
+    firmware_version:        # optional: shade firmware, read over BLE (stays empty if the shade doesn't report it)
+      name: "${shade_name} firmware"
+
+# Turn this off to release the shade so the RYSE phone app can connect
+# (for firmware updates or re-pairing). Turns back on after a restart.
+switch:
+  - platform: template
+    name: "${shade_name} BLE connection"
+    entity_category: config
+    icon: mdi:bluetooth-connect
+    restore_mode: ALWAYS_ON
+    lambda: return id(kitchen_blind).is_link_enabled();
+    turn_on_action:
+      - lambda: id(kitchen_blind).set_link_enabled(true);
+    turn_off_action:
+      - lambda: id(kitchen_blind).set_link_enabled(false);
 
 binary_sensor:
   - platform: template

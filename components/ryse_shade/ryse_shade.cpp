@@ -60,6 +60,9 @@ CoverTraits RyseShade::get_traits() {
 void RyseShade::loop() {
   const uint32_t now = millis();
 
+  if (this->user_disabled_)
+    return;
+
   if (this->retry_pending_) {
     this->retry_pending_ = false;
     // Disabling the client closes the link and stops reconnects until we re-enable it.
@@ -192,6 +195,20 @@ void RyseShade::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t ga
       auto *cccd = this->parent_->get_config_descriptor(rx->handle);
       this->cccd_handle_ = cccd != nullptr ? cccd->handle : 0;
       this->handles_ready_ = true;
+
+      // Optional: firmware version from the standard Device Information service, if the shade has it
+      this->fw_handle_ = 0;
+      if (this->firmware_sensor_ != nullptr) {
+        auto dis = espbt::ESPBTUUID::from_uint16(0x180A);
+        auto *fw = this->parent_->get_characteristic(dis, espbt::ESPBTUUID::from_uint16(0x2A26));
+        if (fw == nullptr)
+          fw = this->parent_->get_characteristic(dis, espbt::ESPBTUUID::from_uint16(0x2A28));
+        if (fw != nullptr) {
+          this->fw_handle_ = fw->handle;
+        } else {
+          ESP_LOGI(TAG, "[%s] Shade does not expose a firmware version characteristic", this->addr_());
+        }
+      }
       ESP_LOGD(TAG, "[%s] Handles: rx=0x%04x tx=0x%04x cccd=0x%04x", this->addr_(), this->rx_handle_,
                this->tx_handle_, this->cccd_handle_);
 
@@ -230,6 +247,19 @@ void RyseShade::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t ga
     }
 
     case ESP_GATTC_READ_CHAR_EVT: {
+      if (this->fw_handle_ != 0 && param->read.handle == this->fw_handle_) {
+        if (param->read.status == ESP_GATT_OK && this->firmware_sensor_ != nullptr) {
+          std::string version((const char *) param->read.value, param->read.value_len);
+          while (!version.empty() && (version.back() == '\0' || version.back() == ' '))
+            version.pop_back();
+          ESP_LOGI(TAG, "[%s] Firmware version: %s", this->addr_(), version.c_str());
+          this->firmware_sensor_->publish_state(version);
+          this->firmware_read_ = true;
+        } else {
+          ESP_LOGW(TAG, "[%s] Reading firmware version failed, status=0x%02x", this->addr_(), param->read.status);
+        }
+        break;
+      }
       if (param->read.handle != this->rx_handle_)
         break;
       if (param->read.status != ESP_GATT_OK) {
@@ -237,8 +267,14 @@ void RyseShade::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t ga
       } else {
         this->handle_rx_(param->read.value, param->read.value_len);
       }
-      if (this->ready_)
+      if (this->ready_) {
         this->request_position();
+        // Once per boot: read the firmware version (after start-up, so it doesn't delay control)
+        if (this->fw_handle_ != 0 && !this->firmware_read_) {
+          esp_ble_gattc_read_char((esp_gatt_if_t) this->parent_->get_gattc_if(), this->parent_->get_conn_id(),
+                                  this->fw_handle_, ESP_GATT_AUTH_REQ_NONE);
+        }
+      }
       break;
     }
 
@@ -339,8 +375,29 @@ void RyseShade::try_start_session_() {
                           this->rx_handle_, ESP_GATT_AUTH_REQ_NONE);
 }
 
+void RyseShade::set_link_enabled(bool enabled) {
+  if (enabled == !this->user_disabled_)
+    return;
+  this->user_disabled_ = !enabled;
+  this->retry_pending_ = false;
+  this->backoff_active_ = false;
+  if (enabled) {
+    ESP_LOGI(TAG, "[%s] BLE connection turned on; reconnecting", this->addr_());
+    this->parent_->set_enabled(true);
+  } else {
+    ESP_LOGI(TAG, "[%s] BLE connection turned off; the shade is free for the phone app", this->addr_());
+    this->pending_raw_.reset();
+    this->reset_session_();
+    this->parent_->set_enabled(false);
+    if (this->current_operation != cover::COVER_OPERATION_IDLE) {
+      this->current_operation = cover::COVER_OPERATION_IDLE;
+      this->publish_state(false);
+    }
+  }
+}
+
 void RyseShade::schedule_retry_(const char *why) {
-  if (this->retry_pending_ || this->backoff_active_)
+  if (this->retry_pending_ || this->backoff_active_ || this->user_disabled_)
     return;
   ESP_LOGW(TAG, "[%s] Dropping connection (%s); retrying in %u s", this->addr_(), why,
            (unsigned) (this->retry_delay_ms_ / 1000));

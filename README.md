@@ -12,7 +12,8 @@ This is **not** a Bluetooth proxy setup. No RYSE bridge, cloud account or MQTT b
 - Bonds once; reconnects by itself after reboots and power cuts
 - Automatic retry while waiting for the first pairing
 - Optional *closed threshold*, so a shade that stops at 1% shows as **Closed**
-- Diagnostic entities: link status, BLE RSSI, refresh position, forget pairing
+- Diagnostic entities: link status, BLE RSSI, shade firmware version, refresh position, forget pairing
+- BLE connection switch to release the shade for the RYSE phone app (firmware updates, re-pairing)
 
 ## Tested with
 
@@ -65,11 +66,14 @@ esp32_ble:
 | `pairing_timeout` | `30s` | Give up on a connection that doesn't encrypt in time |
 | `retry_delay` | `10s` | Wait between connection attempts |
 | `closed_threshold` | `0%` | Report the shade as fully closed when it is less than this % open (e.g. `5%`). `0%` turns it off |
+| `firmware_version` | none | Optional text sensor with the shade's firmware version, read from the standard BLE Device Information service. Stays empty if the shade doesn't report it |
 | `invert_position` | `false` | Set to `true` if open and close come out backwards |
 
 Plus the usual [cover options](https://esphome.io/components/cover/) such as `name` and `id`.
 
 ## Troubleshooting
+
+- **Phone app can't connect / installing a shade firmware update:** the shade accepts one Bluetooth connection at a time. Turn off the *BLE connection* switch, use the app, then turn the switch back on. If the shade then won't reconnect, press *forget pairing* and press PAIR on the shade. The switch turns back on after the ESP32 restarts.
 
 - **Pairing keeps failing:** check `auth_req_mode: bond`, then press PAIR again while the ESP32 retries.
 - **Shade stuck after re-pairing it with a phone:** press the *forget pairing* button, then pair again.

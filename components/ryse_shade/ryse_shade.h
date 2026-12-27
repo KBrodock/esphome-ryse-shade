@@ -5,6 +5,7 @@
 #include "esphome/components/ble_client/ble_client.h"
 #include "esphome/components/esp32_ble_tracker/esp32_ble_tracker.h"
 #include "esphome/components/cover/cover.h"
+#include "esphome/components/text_sensor/text_sensor.h"
 
 #ifdef USE_ESP32
 
@@ -37,6 +38,11 @@ class RyseShade : public cover::Cover, public ble_client::BLEClientNode, public 
   void set_pairing_timeout(uint32_t ms) { this->pairing_timeout_ms_ = ms; }
   void set_retry_delay(uint32_t ms) { this->retry_delay_ms_ = ms; }
   void set_closed_threshold(uint8_t pct) { this->closed_threshold_pct_ = pct; }
+  void set_firmware_sensor(text_sensor::TextSensor *sens) { this->firmware_sensor_ = sens; }
+
+  /// Turn the BLE connection on or off (off frees the shade for the phone app, e.g. firmware updates).
+  void set_link_enabled(bool enabled);
+  bool is_link_enabled() const { return !this->user_disabled_; }
 
   /// True once the link is encrypted and the shade's characteristics are usable.
   bool is_ready() const { return this->ready_; }
@@ -68,6 +74,10 @@ class RyseShade : public cover::Cover, public ble_client::BLEClientNode, public 
   uint16_t cccd_handle_{0};
   uint16_t notify_value_{1};
   esp_gatt_write_type_t tx_write_type_{ESP_GATT_WRITE_TYPE_RSP};
+  uint16_t fw_handle_{0};  // Device Information: firmware (0x2A26) or software (0x2A28) revision
+  text_sensor::TextSensor *firmware_sensor_{nullptr};
+  bool firmware_read_{false};
+  bool user_disabled_{false};
 
   // Session state
   bool link_up_{false};
