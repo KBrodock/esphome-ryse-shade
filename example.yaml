@@ -1,0 +1,114 @@
+# RYSE SmartShade controller for the kitchen
+#
+# This ESP32 is NOT a Bluetooth proxy. It connects to the shade itself, pairs and
+# bonds with it, keeps the encrypted link open, and exposes a normal cover entity to
+# Home Assistant through the ESPHome integration.
+#
+# The component is pulled straight from GitHub (see external_components below).
+
+substitutions:
+  name: ryse-kitchen
+  friendly_name: RYSE Kitchen
+  shade_name: Kitchen Blind 2
+  shade_mac: "AA:BB:CC:DD:EE:FF"   # your shade's Bluetooth MAC
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32dev          # change to match your board (e.g. esp32-s3-devkitc-1, esp32-c3-devkitm-1)
+  framework:
+    type: esp-idf
+
+external_components:
+  - source: github://KBrodock/esphome-ryse-shade
+    components: [ryse_shade]
+
+logger:
+  level: DEBUG
+
+# Keep the api/ota/wifi blocks the Device Builder generated for you if you prefer.
+api:
+  encryption:
+    key: !secret ryse_kitchen_api_key
+
+ota:
+  - platform: esphome
+    password: !secret ryse_kitchen_ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "${friendly_name} Fallback"
+
+captive_portal:
+
+# ---------------------------------------------------------------------------
+# Bluetooth: pairing settings
+#   RYSE shades need legacy bonding (auth_req_mode: bond). sc_bond fails with
+#   auth fail reason=102.
+# ---------------------------------------------------------------------------
+esp32_ble:
+  io_capability: none
+  auth_req_mode: bond
+
+esp32_ble_tracker:
+
+ble_client:
+  - mac_address: ${shade_mac}
+    id: ryse_ble
+    auto_connect: true
+    on_numeric_comparison_request:
+      then:
+        - ble_client.numeric_comparison_reply:
+            id: ryse_ble
+            accept: true
+
+cover:
+  - platform: ryse_shade
+    ble_client_id: ryse_ble
+    id: kitchen_blind
+    name: ${shade_name}
+    pairing_timeout: 30s     # give up on a connection that doesn't encrypt in time
+    retry_delay: 10s         # wait between attempts (press PAIR on the shade for the first bond)
+    closed_threshold: 5%     # less than 5% open shows as Closed in Home Assistant
+    # invert_position: true  # only if open/close come out backwards
+
+binary_sensor:
+  - platform: template
+    name: "${shade_name} link"
+    device_class: connectivity
+    entity_category: diagnostic
+    lambda: return id(kitchen_blind).is_ready();
+
+sensor:
+  - platform: ble_client
+    type: rssi
+    ble_client_id: ryse_ble
+    name: "${shade_name} RSSI"
+    entity_category: diagnostic
+    update_interval: 60s
+  - platform: wifi_signal
+    name: "${friendly_name} WiFi signal"
+    entity_category: diagnostic
+    update_interval: 60s
+
+button:
+  - platform: template
+    name: "${shade_name} refresh position"
+    entity_category: diagnostic
+    on_press:
+      - lambda: id(kitchen_blind).request_position();
+  - platform: template
+    name: "${shade_name} forget pairing"
+    entity_category: config
+    on_press:
+      - ble_client.remove_bond:
+          id: ryse_ble
+      - ble_client.disconnect:
+          id: ryse_ble
+  - platform: restart
+    name: "${friendly_name} restart"
+    entity_category: config
