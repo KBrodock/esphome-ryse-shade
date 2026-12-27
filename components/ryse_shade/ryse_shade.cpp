@@ -21,6 +21,8 @@ static const char *const TX_UUID_STR = "a72f2802-b0bd-498b-b4cd-4a3901388238";  
 static const uint8_t PKT_HEADER = 0xF5;
 static const uint8_t REPORT_POSITION = 0x07;
 static const uint8_t REPORT_USER_TARGET = 0x18;
+static const uint8_t REPORT_FIRMWARE = 0x12;      // length-prefixed ASCII, e.g. "3.6.2" (what the RYSE app shows)
+static const uint8_t REPORT_FIRMWARE_AUX = 0x13;  // second version string (purpose unknown, logged only)
 
 static const uint32_t MOTION_WATCHDOG_MS = 60000;
 
@@ -196,19 +198,6 @@ void RyseShade::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t ga
       this->cccd_handle_ = cccd != nullptr ? cccd->handle : 0;
       this->handles_ready_ = true;
 
-      // Optional: firmware version from the standard Device Information service, if the shade has it
-      this->fw_handle_ = 0;
-      if (this->firmware_sensor_ != nullptr) {
-        auto dis = espbt::ESPBTUUID::from_uint16(0x180A);
-        auto *fw = this->parent_->get_characteristic(dis, espbt::ESPBTUUID::from_uint16(0x2A26));
-        if (fw == nullptr)
-          fw = this->parent_->get_characteristic(dis, espbt::ESPBTUUID::from_uint16(0x2A28));
-        if (fw != nullptr) {
-          this->fw_handle_ = fw->handle;
-        } else {
-          ESP_LOGI(TAG, "[%s] Shade does not expose a firmware version characteristic", this->addr_());
-        }
-      }
       ESP_LOGD(TAG, "[%s] Handles: rx=0x%04x tx=0x%04x cccd=0x%04x", this->addr_(), this->rx_handle_,
                this->tx_handle_, this->cccd_handle_);
 
@@ -247,19 +236,6 @@ void RyseShade::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t ga
     }
 
     case ESP_GATTC_READ_CHAR_EVT: {
-      if (this->fw_handle_ != 0 && param->read.handle == this->fw_handle_) {
-        if (param->read.status == ESP_GATT_OK && this->firmware_sensor_ != nullptr) {
-          std::string version((const char *) param->read.value, param->read.value_len);
-          while (!version.empty() && (version.back() == '\0' || version.back() == ' '))
-            version.pop_back();
-          ESP_LOGI(TAG, "[%s] Firmware version: %s", this->addr_(), version.c_str());
-          this->firmware_sensor_->publish_state(version);
-          this->firmware_read_ = true;
-        } else {
-          ESP_LOGW(TAG, "[%s] Reading firmware version failed, status=0x%02x", this->addr_(), param->read.status);
-        }
-        break;
-      }
       if (param->read.handle != this->rx_handle_)
         break;
       if (param->read.status != ESP_GATT_OK) {
@@ -269,19 +245,23 @@ void RyseShade::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t ga
       }
       if (this->ready_) {
         this->request_position();
-        // Once per boot: read the firmware version (after start-up, so it doesn't delay control)
-        if (this->fw_handle_ != 0 && !this->firmware_read_) {
-          esp_ble_gattc_read_char((esp_gatt_if_t) this->parent_->get_gattc_if(), this->parent_->get_conn_id(),
-                                  this->fw_handle_, ESP_GATT_AUTH_REQ_NONE);
-        }
+        // Once per boot: ask for the device info (firmware version). Sent after the position request's
+        // write completes (WRITE_CHAR_EVT), since the BLE stack takes one request at a time.
+        this->info_request_pending_ = this->firmware_sensor_ != nullptr && !this->firmware_read_;
       }
       break;
     }
 
     case ESP_GATTC_WRITE_CHAR_EVT: {
-      if (param->write.handle == this->tx_handle_ && param->write.status != ESP_GATT_OK) {
+      if (param->write.handle != this->tx_handle_)
+        break;
+      if (param->write.status != ESP_GATT_OK) {
         ESP_LOGW(TAG, "[%s] Command write failed, status=0x%02x%s", this->addr_(), param->write.status,
                  param->write.status == ESP_GATT_INSUF_AUTHENTICATION ? " (insufficient authentication)" : "");
+      }
+      if (this->info_request_pending_ && this->ready_) {
+        this->info_request_pending_ = false;
+        this->request_info_();
       }
       break;
     }
@@ -349,6 +329,7 @@ void RyseShade::reset_session_() {
   this->handles_ready_ = false;
   this->encrypted_ = false;
   this->ready_ = false;
+  this->info_request_pending_ = false;
 }
 
 void RyseShade::try_start_session_() {
@@ -410,6 +391,13 @@ void RyseShade::request_position() {
   this->write_tx_(PKT, sizeof(PKT));
 }
 
+void RyseShade::request_info_() {
+  // Same request the RYSE app sends; the shade answers with a burst of reports, including 0x12 (firmware).
+  static const uint8_t PKT[] = {PKT_HEADER, 0x02, 0x01, 0x04, 0x05};
+  ESP_LOGD(TAG, "[%s] Requesting device info", this->addr_());
+  this->write_tx_(PKT, sizeof(PKT));
+}
+
 bool RyseShade::send_position_(uint8_t raw) {
   if (raw > 100)
     raw = 100;
@@ -445,6 +433,24 @@ void RyseShade::handle_rx_(const uint8_t *data, uint16_t len) {
     return;
   if (data[3] == REPORT_USER_TARGET)
     return;
+  if (data[3] == REPORT_FIRMWARE || data[3] == REPORT_FIRMWARE_AUX) {
+    // F5 <len> 01 <type> <n> <n ASCII chars> <checksum>
+    const uint8_t n = data[4];
+    if (n == 0 || n > 16 || 5u + n > len || data[1] < 3u + n) {
+      ESP_LOGW(TAG, "[%s] Malformed version report", this->addr_());
+      return;
+    }
+    std::string version((const char *) data + 5, n);
+    if (data[3] == REPORT_FIRMWARE_AUX) {
+      ESP_LOGD(TAG, "[%s] Secondary version: %s", this->addr_(), version.c_str());
+      return;
+    }
+    ESP_LOGI(TAG, "[%s] Firmware version: %s", this->addr_(), version.c_str());
+    if (this->firmware_sensor_ != nullptr)
+      this->firmware_sensor_->publish_state(version);
+    this->firmware_read_ = true;
+    return;
+  }
   if (data[3] != REPORT_POSITION) {
     ESP_LOGV(TAG, "[%s] Ignoring report type 0x%02X", this->addr_(), data[3]);
     return;

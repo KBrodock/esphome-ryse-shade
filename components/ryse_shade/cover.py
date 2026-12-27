@@ -37,7 +37,7 @@ CONFIG_SCHEMA = (
             ): cv.positive_time_period_milliseconds,
             # Report the shade as fully closed when it is less than this % open
             cv.Optional(CONF_CLOSED_THRESHOLD, default="0%"): cv.percentage,
-            # Firmware version read from the shade's standard Device Information service
+            # Firmware version, requested with the RYSE device-info command (as the phone app does)
             cv.Optional(CONF_FIRMWARE_VERSION): text_sensor.text_sensor_schema(
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC, icon="mdi:chip"
             ),

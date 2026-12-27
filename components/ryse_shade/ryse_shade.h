@@ -57,6 +57,7 @@ class RyseShade : public cover::Cover, public ble_client::BLEClientNode, public 
   void schedule_retry_(const char *why);
   bool write_tx_(const uint8_t *data, uint16_t len);
   bool send_position_(uint8_t raw);
+  void request_info_();
   void handle_rx_(const uint8_t *data, uint16_t len);
   uint8_t to_raw_(float position) const;
   float from_raw_(uint8_t raw) const;
@@ -74,9 +75,9 @@ class RyseShade : public cover::Cover, public ble_client::BLEClientNode, public 
   uint16_t cccd_handle_{0};
   uint16_t notify_value_{1};
   esp_gatt_write_type_t tx_write_type_{ESP_GATT_WRITE_TYPE_RSP};
-  uint16_t fw_handle_{0};  // Device Information: firmware (0x2A26) or software (0x2A28) revision
   text_sensor::TextSensor *firmware_sensor_{nullptr};
   bool firmware_read_{false};
+  bool info_request_pending_{false};
   bool user_disabled_{false};
 
   // Session state

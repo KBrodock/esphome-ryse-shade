@@ -66,7 +66,7 @@ esp32_ble:
 | `pairing_timeout` | `30s` | Give up on a connection that doesn't encrypt in time |
 | `retry_delay` | `10s` | Wait between connection attempts |
 | `closed_threshold` | `0%` | Report the shade as fully closed when it is less than this % open (e.g. `5%`). `0%` turns it off |
-| `firmware_version` | none | Optional text sensor with the shade's firmware version, read from the standard BLE Device Information service. Stays empty if the shade doesn't report it |
+| `firmware_version` | none | Optional text sensor with the shade's firmware version, requested from the shade once per boot (the same version the RYSE app shows) |
 | `invert_position` | `false` | Set to `true` if open and close come out backwards |
 
 Plus the usual [cover options](https://esphome.io/components/cover/) such as `name` and `id`.

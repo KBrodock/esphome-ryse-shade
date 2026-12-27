@@ -75,7 +75,7 @@ cover:
     retry_delay: 10s         # wait between attempts (press PAIR on the shade for the first bond)
     closed_threshold: 5%     # less than 5% open shows as Closed in Home Assistant
     # invert_position: true  # only if open/close come out backwards
-    firmware_version:        # optional: shade firmware, read over BLE (stays empty if the shade doesn't report it)
+    firmware_version:        # optional: shade firmware (same version the RYSE app shows)
       name: "${shade_name} firmware"
 
 # Turn this off to release the shade so the RYSE phone app can connect
