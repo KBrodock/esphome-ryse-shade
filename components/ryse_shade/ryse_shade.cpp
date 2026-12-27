@@ -21,10 +21,13 @@ static const char *const TX_UUID_STR = "a72f2802-b0bd-498b-b4cd-4a3901388238";  
 static const uint8_t PKT_HEADER = 0xF5;
 static const uint8_t REPORT_POSITION = 0x07;
 static const uint8_t REPORT_USER_TARGET = 0x18;
+static const uint8_t REPORT_DEVICE = 0x08;        // first reply to the device-info request (MAC etc.)
 static const uint8_t REPORT_FIRMWARE = 0x12;      // length-prefixed ASCII, e.g. "3.6.2" (what the RYSE app shows)
 static const uint8_t REPORT_FIRMWARE_AUX = 0x13;  // second version string (purpose unknown, logged only)
 
 static const uint32_t MOTION_WATCHDOG_MS = 60000;
+static const uint32_t INFO_TIMEOUT_MS = 5000;
+static const uint8_t INFO_MAX_ATTEMPTS = 3;
 
 using namespace esphome::cover;
 
@@ -91,6 +94,17 @@ void RyseShade::loop() {
     this->pending_raw_.reset();
     ESP_LOGI(TAG, "[%s] Sending queued position %u", this->addr_(), raw);
     this->send_position_(raw);
+  }
+
+  if (this->ready_ && this->info_step_ != INFO_IDLE && (int32_t) (now - this->info_deadline_ms_) >= 0) {
+    if (this->info_attempts_ < INFO_MAX_ATTEMPTS) {
+      ESP_LOGD(TAG, "[%s] No firmware report yet; asking again", this->addr_());
+      this->start_info_();
+    } else {
+      ESP_LOGW(TAG, "[%s] Shade did not report its firmware version after %u attempts; will try on next connection",
+               this->addr_(), (unsigned) INFO_MAX_ATTEMPTS);
+      this->info_step_ = INFO_IDLE;
+    }
   }
 
   if (this->current_operation != COVER_OPERATION_IDLE && now - this->last_activity_ms_ > MOTION_WATCHDOG_MS) {
@@ -227,10 +241,12 @@ void RyseShade::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t ga
       } else if (this->ready_) {
         ESP_LOGW(TAG, "[%s] Enabling notifications failed, status=0x%02x", this->addr_(), param->write.status);
       }
-      if (this->ready_) {
-        // Next step of the session start: read the current state.
-        esp_ble_gattc_read_char((esp_gatt_if_t) this->parent_->get_gattc_if(), this->parent_->get_conn_id(),
-                                this->rx_handle_, ESP_GATT_AUTH_REQ_NONE);
+      if (this->ready_ && !this->state_read_sent_) {
+        // Next step of the session start: read the current state. (The BLE client also writes the CCCD
+        // itself, so this event can arrive twice; read only once.)
+        this->state_read_sent_ = true;
+        this->start_read_pending_ = true;
+        this->read_rx_();
       }
       break;
     }
@@ -243,11 +259,16 @@ void RyseShade::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t ga
       } else {
         this->handle_rx_(param->read.value, param->read.value_len);
       }
-      if (this->ready_) {
+      if (this->ready_ && this->start_read_pending_) {
+        this->start_read_pending_ = false;
         this->request_position();
-        // Once per boot: ask for the device info (firmware version). Sent after the position request's
+        // Once per boot: read the firmware version. The first step is sent when the position request's
         // write completes (WRITE_CHAR_EVT), since the BLE stack takes one request at a time.
-        this->info_request_pending_ = this->firmware_sensor_ != nullptr && !this->firmware_read_;
+        if (this->firmware_sensor_ != nullptr && !this->firmware_read_) {
+          this->info_attempts_ = 0;
+          this->info_step_ = INFO_SEND_HELLO;
+          this->info_deadline_ms_ = millis() + INFO_TIMEOUT_MS;
+        }
       }
       break;
     }
@@ -259,9 +280,15 @@ void RyseShade::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t ga
         ESP_LOGW(TAG, "[%s] Command write failed, status=0x%02x%s", this->addr_(), param->write.status,
                  param->write.status == ESP_GATT_INSUF_AUTHENTICATION ? " (insufficient authentication)" : "");
       }
-      if (this->info_request_pending_ && this->ready_) {
-        this->info_request_pending_ = false;
-        this->request_info_();
+      if (!this->ready_)
+        break;
+      if (this->info_step_ == INFO_SEND_HELLO) {
+        this->start_info_();
+      } else if (this->info_step_ == INFO_SEND_REQUEST) {
+        static const uint8_t REQ[] = {PKT_HEADER, 0x02, 0x01, 0x04, 0x05};
+        this->info_step_ = INFO_WAIT_REPLY;
+        this->info_deadline_ms_ = millis() + INFO_TIMEOUT_MS;
+        this->write_tx_(REQ, sizeof(REQ));
       }
       break;
     }
@@ -329,7 +356,9 @@ void RyseShade::reset_session_() {
   this->handles_ready_ = false;
   this->encrypted_ = false;
   this->ready_ = false;
-  this->info_request_pending_ = false;
+  this->state_read_sent_ = false;
+  this->start_read_pending_ = false;
+  this->info_step_ = INFO_IDLE;
 }
 
 void RyseShade::try_start_session_() {
@@ -352,8 +381,9 @@ void RyseShade::try_start_session_() {
   } else {
     ESP_LOGW(TAG, "[%s] No notification descriptor found; position updates may be limited", this->addr_());
   }
-  esp_ble_gattc_read_char((esp_gatt_if_t) this->parent_->get_gattc_if(), this->parent_->get_conn_id(),
-                          this->rx_handle_, ESP_GATT_AUTH_REQ_NONE);
+  this->state_read_sent_ = true;
+  this->start_read_pending_ = true;
+  this->read_rx_();
 }
 
 void RyseShade::set_link_enabled(bool enabled) {
@@ -391,11 +421,23 @@ void RyseShade::request_position() {
   this->write_tx_(PKT, sizeof(PKT));
 }
 
-void RyseShade::request_info_() {
-  // Same request the RYSE app sends; the shade answers with a burst of reports, including 0x12 (firmware).
-  static const uint8_t PKT[] = {PKT_HEADER, 0x02, 0x01, 0x04, 0x05};
-  ESP_LOGD(TAG, "[%s] Requesting device info", this->addr_());
-  this->write_tx_(PKT, sizeof(PKT));
+void RyseShade::start_info_() {
+  // Same sequence the RYSE app uses: 0x06 first (shade answers 0x11 with its model), then 0x04 on the
+  // next WRITE_CHAR_EVT. The shade answers 0x04 with an 0x08 report, then sends 0x12 (firmware) once RX is read.
+  static const uint8_t HELLO[] = {PKT_HEADER, 0x02, 0x01, 0x06, 0x07};
+  this->info_attempts_++;
+  ESP_LOGD(TAG, "[%s] Requesting device info (attempt %u)", this->addr_(), (unsigned) this->info_attempts_);
+  this->info_step_ = INFO_SEND_REQUEST;
+  this->info_deadline_ms_ = millis() + INFO_TIMEOUT_MS;
+  if (!this->write_tx_(HELLO, sizeof(HELLO)))
+    this->info_step_ = INFO_WAIT_REPLY;  // loop() asks again after the timeout
+}
+
+void RyseShade::read_rx_() {
+  esp_err_t err = esp_ble_gattc_read_char((esp_gatt_if_t) this->parent_->get_gattc_if(),
+                                          this->parent_->get_conn_id(), this->rx_handle_, ESP_GATT_AUTH_REQ_NONE);
+  if (err != ESP_OK)
+    ESP_LOGW(TAG, "[%s] esp_ble_gattc_read_char failed: %d", this->addr_(), err);
 }
 
 bool RyseShade::send_position_(uint8_t raw) {
@@ -433,6 +475,14 @@ void RyseShade::handle_rx_(const uint8_t *data, uint16_t len) {
     return;
   if (data[3] == REPORT_USER_TARGET)
     return;
+  if (data[3] == REPORT_DEVICE) {
+    if (this->info_step_ == INFO_WAIT_REPLY) {
+      this->info_step_ = INFO_WAIT_VERSION;
+      this->info_deadline_ms_ = millis() + INFO_TIMEOUT_MS;
+      this->read_rx_();
+    }
+    return;
+  }
   if (data[3] == REPORT_FIRMWARE || data[3] == REPORT_FIRMWARE_AUX) {
     // F5 <len> 01 <type> <n> <n ASCII chars> <checksum>
     const uint8_t n = data[4];
@@ -449,6 +499,7 @@ void RyseShade::handle_rx_(const uint8_t *data, uint16_t len) {
     if (this->firmware_sensor_ != nullptr)
       this->firmware_sensor_->publish_state(version);
     this->firmware_read_ = true;
+    this->info_step_ = INFO_IDLE;
     return;
   }
   if (data[3] != REPORT_POSITION) {

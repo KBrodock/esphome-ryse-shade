@@ -57,7 +57,8 @@ class RyseShade : public cover::Cover, public ble_client::BLEClientNode, public 
   void schedule_retry_(const char *why);
   bool write_tx_(const uint8_t *data, uint16_t len);
   bool send_position_(uint8_t raw);
-  void request_info_();
+  void start_info_();
+  void read_rx_();
   void handle_rx_(const uint8_t *data, uint16_t len);
   uint8_t to_raw_(float position) const;
   float from_raw_(uint8_t raw) const;
@@ -77,7 +78,12 @@ class RyseShade : public cover::Cover, public ble_client::BLEClientNode, public 
   esp_gatt_write_type_t tx_write_type_{ESP_GATT_WRITE_TYPE_RSP};
   text_sensor::TextSensor *firmware_sensor_{nullptr};
   bool firmware_read_{false};
-  bool info_request_pending_{false};
+  // Firmware read, mirroring the phone app: 0x06 (hello) -> 0x04 (device info) -> after the shade's
+  // 0x08 reply, read RX; the shade only then sends the 0x12 version report.
+  enum InfoStep : uint8_t { INFO_IDLE, INFO_SEND_HELLO, INFO_SEND_REQUEST, INFO_WAIT_REPLY, INFO_WAIT_VERSION };
+  InfoStep info_step_{INFO_IDLE};
+  uint32_t info_deadline_ms_{0};
+  uint8_t info_attempts_{0};
   bool user_disabled_{false};
 
   // Session state
@@ -86,6 +92,8 @@ class RyseShade : public cover::Cover, public ble_client::BLEClientNode, public 
   bool handles_ready_{false};
   bool encrypted_{false};
   bool ready_{false};
+  bool state_read_sent_{false};     // initial RX read issued this session
+  bool start_read_pending_{false};  // that read has not completed yet
   bool retry_pending_{false};
   uint32_t connect_ms_{0};
   uint32_t backoff_until_ms_{0};
