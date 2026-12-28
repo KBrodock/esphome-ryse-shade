@@ -84,6 +84,9 @@ cover:
     # invert_position: true  # only if open/close come out backwards
     firmware_version:        # optional: shade firmware (same version the RYSE app shows)
       name: "${shade_name} firmware"
+    battery_level:           # optional: battery % (same request the RYSE app makes)
+      name: "${shade_name} battery"
+    # battery_interval: 6h   # how often to ask for the battery level
 
 # Turn this off to release the shade so the RYSE phone app can connect
 # (for firmware updates or re-pairing). Turns back on after a restart.

@@ -68,6 +68,8 @@ esp32_ble:
 | `retry_delay` | `10s` | Wait between connection attempts |
 | `closed_threshold` | `0%` | Report the shade as fully closed when it is less than this % open (e.g. `5%`). `0%` turns it off |
 | `firmware_version` | none | Optional text sensor with the shade's firmware version, requested from the shade once per boot (the same version the RYSE app shows) |
+| `battery_level` | none | Optional battery % sensor (battery device class), read when the ESP32 connects and then every `battery_interval` |
+| `battery_interval` | `6h` | How often to ask the shade for its battery level (minimum `5min`) |
 | `invert_position` | `false` | Set to `true` if open and close come out backwards |
 
 Plus the usual [cover options](https://esphome.io/components/cover/) such as `name` and `id`.

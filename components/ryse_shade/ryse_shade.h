@@ -6,6 +6,7 @@
 #include "esphome/components/esp32_ble_tracker/esp32_ble_tracker.h"
 #include "esphome/components/cover/cover.h"
 #include "esphome/components/text_sensor/text_sensor.h"
+#include "esphome/components/sensor/sensor.h"
 
 #ifdef USE_ESP32
 
@@ -39,6 +40,8 @@ class RyseShade : public cover::Cover, public ble_client::BLEClientNode, public 
   void set_retry_delay(uint32_t ms) { this->retry_delay_ms_ = ms; }
   void set_closed_threshold(uint8_t pct) { this->closed_threshold_pct_ = pct; }
   void set_firmware_sensor(text_sensor::TextSensor *sens) { this->firmware_sensor_ = sens; }
+  void set_battery_sensor(sensor::Sensor *sens) { this->battery_sensor_ = sens; }
+  void set_battery_interval(uint32_t ms) { this->battery_interval_ms_ = ms; }
 
   /// Turn the BLE connection on or off (off frees the shade for the phone app, e.g. firmware updates).
   void set_link_enabled(bool enabled);
@@ -78,6 +81,13 @@ class RyseShade : public cover::Cover, public ble_client::BLEClientNode, public 
   esp_gatt_write_type_t tx_write_type_{ESP_GATT_WRITE_TYPE_RSP};
   text_sensor::TextSensor *firmware_sensor_{nullptr};
   bool firmware_read_{false};
+  // Battery %: the value byte of the shade's 0x08 reply to the 0x04 device-info request
+  sensor::Sensor *battery_sensor_{nullptr};
+  uint32_t battery_interval_ms_{6 * 60 * 60 * 1000};
+  uint32_t battery_due_ms_{0};
+  bool needs_info_() const {
+    return (this->firmware_sensor_ != nullptr && !this->firmware_read_) || this->battery_sensor_ != nullptr;
+  }
   // Firmware read, mirroring the phone app: 0x06 (hello) -> 0x04 (device info) -> after the shade's
   // 0x08 reply, read RX; the shade only then sends the 0x12 version report.
   enum InfoStep : uint8_t { INFO_IDLE, INFO_SEND_HELLO, INFO_SEND_REQUEST, INFO_WAIT_REPLY, INFO_WAIT_VERSION };

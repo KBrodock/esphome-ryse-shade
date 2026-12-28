@@ -98,13 +98,22 @@ void RyseShade::loop() {
 
   if (this->ready_ && this->info_step_ != INFO_IDLE && (int32_t) (now - this->info_deadline_ms_) >= 0) {
     if (this->info_attempts_ < INFO_MAX_ATTEMPTS) {
-      ESP_LOGD(TAG, "[%s] No firmware report yet; asking again", this->addr_());
+      ESP_LOGD(TAG, "[%s] No device-info reply yet; asking again", this->addr_());
       this->start_info_();
     } else {
-      ESP_LOGW(TAG, "[%s] Shade did not report its firmware version after %u attempts; will try on next connection",
+      ESP_LOGW(TAG, "[%s] Shade did not answer the device-info request after %u attempts; will try later",
                this->addr_(), (unsigned) INFO_MAX_ATTEMPTS);
       this->info_step_ = INFO_IDLE;
+      this->battery_due_ms_ = now + 10 * 60 * 1000;
     }
+  }
+
+  // Periodic battery check while connected (the first one runs with the start-up requests)
+  if (this->ready_ && this->battery_sensor_ != nullptr && this->info_step_ == INFO_IDLE && !this->start_read_pending_ &&
+      this->current_operation == COVER_OPERATION_IDLE && (int32_t) (now - this->battery_due_ms_) >= 0) {
+    this->battery_due_ms_ = now + this->battery_interval_ms_;
+    this->info_attempts_ = 0;
+    this->start_info_();
   }
 
   if (this->current_operation != COVER_OPERATION_IDLE && now - this->last_activity_ms_ > MOTION_WATCHDOG_MS) {
@@ -264,7 +273,7 @@ void RyseShade::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t ga
         this->request_position();
         // Once per boot: read the firmware version. The first step is sent when the position request's
         // write completes (WRITE_CHAR_EVT), since the BLE stack takes one request at a time.
-        if (this->firmware_sensor_ != nullptr && !this->firmware_read_) {
+        if (this->needs_info_()) {
           this->info_attempts_ = 0;
           this->info_step_ = INFO_SEND_HELLO;
           this->info_deadline_ms_ = millis() + INFO_TIMEOUT_MS;
@@ -476,10 +485,24 @@ void RyseShade::handle_rx_(const uint8_t *data, uint16_t len) {
   if (data[3] == REPORT_USER_TARGET)
     return;
   if (data[3] == REPORT_DEVICE) {
+    // F5 09 01 08 <battery %> <6-byte MAC> <checksum>
+    const uint8_t pct = data[4];
+    if (pct <= 100) {
+      ESP_LOGI(TAG, "[%s] Battery: %u%%", this->addr_(), (unsigned) pct);
+      if (this->battery_sensor_ != nullptr)
+        this->battery_sensor_->publish_state(pct);
+      this->battery_due_ms_ = millis() + this->battery_interval_ms_;
+    } else {
+      ESP_LOGW(TAG, "[%s] Unexpected battery value 0x%02X", this->addr_(), pct);
+    }
     if (this->info_step_ == INFO_WAIT_REPLY) {
-      this->info_step_ = INFO_WAIT_VERSION;
-      this->info_deadline_ms_ = millis() + INFO_TIMEOUT_MS;
-      this->read_rx_();
+      if (this->firmware_sensor_ != nullptr && !this->firmware_read_) {
+        this->info_step_ = INFO_WAIT_VERSION;
+        this->info_deadline_ms_ = millis() + INFO_TIMEOUT_MS;
+        this->read_rx_();
+      } else {
+        this->info_step_ = INFO_IDLE;
+      }
     }
     return;
   }
