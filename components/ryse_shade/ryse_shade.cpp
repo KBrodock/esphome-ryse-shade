@@ -26,6 +26,9 @@ static const uint8_t REPORT_FIRMWARE = 0x12;      // length-prefixed ASCII, e.g.
 static const uint8_t REPORT_FIRMWARE_AUX = 0x13;  // second version string (purpose unknown, logged only)
 
 static const uint32_t MOTION_WATCHDOG_MS = 60000;
+// The shade's first report after a command has been seen up to ~6 s late, so wait a bit longer.
+static const uint32_t COMMAND_ACK_TIMEOUT_MS = 8000;
+static const uint8_t COMMAND_MAX_RESENDS = 1;
 static const uint32_t INFO_TIMEOUT_MS = 5000;
 static const uint8_t INFO_MAX_ATTEMPTS = 3;
 
@@ -116,6 +119,26 @@ void RyseShade::loop() {
     this->start_info_();
   }
 
+  // A move was sent but the shade hasn't confirmed it is moving: resend once, then give up.
+  if (this->awaiting_ack_ && this->ready_ && this->target_raw_.has_value() &&
+      now - this->cmd_sent_ms_ > COMMAND_ACK_TIMEOUT_MS) {
+    if (this->cmd_resends_ < COMMAND_MAX_RESENDS) {
+      this->cmd_resends_++;
+      ESP_LOGW(TAG, "[%s] No motion report %u ms after command; resending position %u", this->addr_(),
+               (unsigned) COMMAND_ACK_TIMEOUT_MS, *this->target_raw_);
+      this->cmd_sent_ms_ = now;
+      this->last_activity_ms_ = now;
+      this->send_position_(*this->target_raw_);
+    } else {
+      ESP_LOGW(TAG, "[%s] Shade did not act on position %u; marking idle", this->addr_(), *this->target_raw_);
+      this->awaiting_ack_ = false;
+      this->target_raw_.reset();
+      this->current_operation = COVER_OPERATION_IDLE;
+      this->publish_state();
+      this->request_position();
+    }
+  }
+
   if (this->current_operation != COVER_OPERATION_IDLE && now - this->last_activity_ms_ > MOTION_WATCHDOG_MS) {
     ESP_LOGD(TAG, "[%s] No movement report for a while, marking idle", this->addr_());
     this->current_operation = COVER_OPERATION_IDLE;
@@ -156,6 +179,10 @@ void RyseShade::control(const CoverCall &call) {
 
   if (!this->send_position_(*raw))
     return;
+
+  this->awaiting_ack_ = !stop;
+  this->cmd_sent_ms_ = millis();
+  this->cmd_resends_ = 0;
 
   if (stop) {
     this->target_raw_.reset();
@@ -560,8 +587,24 @@ void RyseShade::handle_rx_(const uint8_t *data, uint16_t len) {
       this->current_operation = COVER_OPERATION_IDLE;
     }
   }
+  if (len >= 6 && data[5] > 2) {
+    ESP_LOGD(TAG, "[%s] Unrecognised motion status 0x%02X (command may not have been accepted)", this->addr_(),
+             data[5]);
+  }
+  // The shade has acted on the command once it reports motion, or it is already at the target.
+  if (this->awaiting_ack_ &&
+      ((motion_known && data[5] != 0) || (this->target_raw_.has_value() && *this->target_raw_ == raw))) {
+    this->awaiting_ack_ = false;
+  }
   if (!motion_known && this->target_raw_.has_value() && *this->target_raw_ == raw) {
     this->current_operation = COVER_OPERATION_IDLE;
+  }
+  // Status 0 (stopped) away from the target while a command is pending isn't final:
+  // keep the optimistic direction until the ack timeout decides.
+  if (this->awaiting_ack_ && motion_known && data[5] == 0 && this->target_raw_.has_value()) {
+    this->current_operation = *this->target_raw_ < raw
+                                  ? (this->invert_position_ ? COVER_OPERATION_CLOSING : COVER_OPERATION_OPENING)
+                                  : (this->invert_position_ ? COVER_OPERATION_OPENING : COVER_OPERATION_CLOSING);
   }
   if (this->current_operation == COVER_OPERATION_IDLE)
     this->target_raw_.reset();

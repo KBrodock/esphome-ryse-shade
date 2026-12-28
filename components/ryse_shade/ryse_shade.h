@@ -113,6 +113,11 @@ class RyseShade : public cover::Cover, public ble_client::BLEClientNode, public 
   // Shade state, in the shade's own scale (0 = fully open, 100 = fully closed)
   optional<uint8_t> last_raw_{};
   optional<uint8_t> target_raw_{};
+  // Command acknowledgement: set when a move is sent, cleared when the shade reports motion
+  // (or arrival). If nothing arrives in time the command is resent once, then given up.
+  bool awaiting_ack_{false};
+  uint32_t cmd_sent_ms_{0};
+  uint8_t cmd_resends_{0};
   optional<uint8_t> pending_raw_{};
 };
 
