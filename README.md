@@ -4,7 +4,7 @@ An [ESPHome](https://esphome.io) external component that controls a **RYSE Smart
 directly over Bluetooth LE from an ESP32. The ESP32 pairs and bonds with the shade, keeps
 the encrypted link open, and exposes a normal **cover** entity to Home Assistant.
 
-This is **not** a Bluetooth proxy setup. No RYSE bridge, cloud account or MQTT broker is needed.
+This is **not** a Bluetooth proxy setup. No RYSE bridge, cloud account or MQTT broker is needed. Designed to be used after shade is initially configured with RYSE app.
 
 ## Features
 
